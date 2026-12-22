@@ -1,215 +1,359 @@
+﻿# -*- coding: utf-8 -*-
+"""元气Downloader —— 图形界面（完全重写）。
+
+字号用 QFont 显式设置到每个控件，不依赖 QSS 的 font-size，
+避免在部分 Windows 环境下被系统字体覆盖导致字小。
+"""
+import os
 import sys
 
-from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import QWidget, QLabel, QLineEdit, QPushButton, QVBoxLayout,QComboBox, QHBoxLayout, \
-    QFileDialog, QSpinBox
+from PyQt5.QtGui import QIcon, QFont
+from PyQt5.QtWidgets import (QWidget, QLabel, QLineEdit, QPushButton, QVBoxLayout,
+                             QComboBox, QHBoxLayout, QFileDialog, QSpinBox, QMessageBox,
+                             QFrame, QPlainTextEdit, QSizePolicy)
 from PyQt5 import QtCore, QtWidgets
 from PyQt5.QtCore import pyqtSlot
+
 from spider import Spider
-# spider = spider()
+import theme as T
 
-class MyCustomWidget1(QWidget):
-    def __init__(self, widget):
-        self.widget = widget
-        super().__init__()
-        # 创建标签和输入框
-        self.label1 = QLabel('链接：')
-        self.lineEdit1 = QLineEdit()
+# ---- 排版尺度 ----
+WIN_W, WIN_H = 900, 760
+MARGIN = 28
+CARD_PAD = 24
+GAP = 16
+ROW_GAP = 12
+LABEL_W = 120
+INPUT_H = 48
+BUTTON_H = 48
+PRIMARY_H = 52
 
-        self.label2 = QLabel('保存位置')
-        self.lineEdit2 = QLineEdit()
 
-        # 创建文件夹浏览按钮
-        self.folderButton = QPushButton('浏览')
-        self.pushButton = QPushButton("开始下载")
-        self.pushButton.clicked.connect(self.on_pushButton_clicked)
-        self.folderButton.clicked.connect(lambda: self.openFolderDialog(self.lineEdit2))
+def _font(pt, bold=False):
+    f = QFont(T.FONT_FAMILY)
+    f.setPointSize(pt)
+    f.setBold(bold)
+    return f
 
-        # 创建第一个水平布局并添加组件
-        self.layout1 = QHBoxLayout()
-        self.layout1.addWidget(self.label1)
-        self.layout1.addWidget(self.lineEdit1)
 
-        # 创建第二个水平布局并添加组件
-        self.layout2 = QHBoxLayout()
-        self.layout2.addWidget(self.label2)
-        self.layout2.addWidget(self.lineEdit2)
-        self.layout2.addWidget(self.folderButton)
-        self.layout3 = QHBoxLayout()
-        self.layout3.addWidget(self.pushButton)
-        # 创建垂直布局并添加两个水平布局
-        self.mainLayout = QVBoxLayout()
-        self.mainLayout.addLayout(self.layout1)
-        self.mainLayout.addLayout(self.layout2)
-        self.mainLayout.addLayout(self.layout3)
-
-        # 将主布局设置为窗口的布局
-        self.setLayout(self.mainLayout)
-
-    @pyqtSlot()
-    def on_pushButton_clicked(self):
-        self.s=Spider.spider(url=self.lineEdit1.text(),path=self.lineEdit2.text() + '/',func=0)
-        self.s.start()
-        self.s.finished.connect(self.updateText)
-        self.pushButton.setEnabled(False)
-        self.lineEdit1.setText('')
-        self.lineEdit2.setText('')
+class _PathRowMixin:
+    """保存位置一行的公共逻辑。"""
 
     def openFolderDialog(self, lineEdit):
-        # 打开文件夹对话框
-        self.folderDialog = QFileDialog()
-        self.folderPath = self.folderDialog.getExistingDirectory(self, '选择文件夹')
-        # 更新第二个输入框的文本
-        lineEdit.setText(self.folderPath)
-    def updateText(self,result):
-        self.widget.textBrowser.setText(result)
-        self.pushButton.setEnabled(True)
+        start = lineEdit.text().strip() or os.path.expanduser("~")
+        folder = QFileDialog.getExistingDirectory(self, '选择保存位置', start)
+        if folder:
+            lineEdit.setText(folder)
 
-class MyCustomWidget2(QWidget):
-    def __init__(self, widget):
-        self.num = 0
+    def _require_dir(self, lineEdit):
+        path = lineEdit.text().strip()
+        if not path:
+            QMessageBox.warning(self, '请选择保存位置',
+                                '还没有选择保存位置。\n\n请点击“浏览”选择一个文件夹后再开始下载。')
+            lineEdit.setFocus()
+            return None
+        if not os.path.isdir(path):
+            QMessageBox.warning(self, '保存位置无效',
+                                '这个文件夹不存在：\n{}\n\n请重新选择。'.format(path))
+            lineEdit.setFocus()
+            return None
+        return path
+
+
+class LinkPanel(QWidget, _PathRowMixin):
+    """模式一：按链接 / wid 下载单个壁纸。"""
+
+    def __init__(self, host):
         super().__init__()
-        # 创建标签和输入框
-        self.widget = widget
-        self.label1 = QLabel('关键词')
-        self.lineEdit1 = QLineEdit()
+        self.host = host
 
-        self.label2 = QLabel('页数')
-        self.spinBox = QSpinBox()
-        self.spinBox.setValue(1)
+        self.urlEdit = QLineEdit()
+        self.urlEdit.setPlaceholderText('粘贴壁纸链接，或直接输入 wid / dwid')
+        self.urlEdit.setMinimumHeight(INPUT_H)
+        self.urlEdit.setFont(_font(T.PT_INPUT))
 
-        self.label3 = QLabel('保存位置')
-        self.lineEdit2 = QLineEdit()
-        self.folderButton = QPushButton('浏览')
-        self.folderButton.clicked.connect(lambda: self.openFolderDialog(self.lineEdit2))
-        self.pushButton1 = QPushButton("开始下载")
-        self.pushButton1.clicked.connect(self.on_pushButton1_clicked)
-        # 创建第一个水平布局并添加组件
-        self.layout1 = QHBoxLayout()
-        self.layout1.addWidget(self.label1)
-        self.layout1.addWidget(self.lineEdit1)
+        self.dirEdit = QLineEdit()
+        self.dirEdit.setPlaceholderText('点击右侧“浏览”选择文件夹')
+        self.dirEdit.setReadOnly(True)
+        self.dirEdit.setMinimumHeight(INPUT_H)
+        self.dirEdit.setFont(_font(T.PT_INPUT))
 
-        # 创建第二个水平布局并添加组件
-        self.layout2 = QHBoxLayout()
-        self.layout2.addWidget(self.label2)
-        self.layout2.addWidget(self.spinBox)
+        self.browseBtn = QPushButton('浏览')
+        self.browseBtn.setMinimumHeight(INPUT_H)
+        self.browseBtn.setFont(_font(T.PT_BUTTON))
+        self.browseBtn.setCursor(QtCore.Qt.PointingHandCursor)
+        self.browseBtn.clicked.connect(lambda: self.openFolderDialog(self.dirEdit))
 
-        # 创建第三个水平布局并添加组件
-        self.layout3 = QHBoxLayout()
-        self.layout3.addWidget(self.label3)
-        self.layout3.addWidget(self.lineEdit2)
-        self.layout3.addWidget(self.folderButton)
-        self.layout4 = QHBoxLayout()
-        self.layout4.addWidget(self.pushButton1)
-        # 创建垂直布局并添加三个水平布局
-        self.mainLayout = QVBoxLayout()
-        self.mainLayout.addLayout(self.layout1)
-        self.mainLayout.addLayout(self.layout2)
-        self.mainLayout.addLayout(self.layout3)
-        self.mainLayout.addLayout(self.layout4)
-        # 将主布局设置为窗口的布局
-        self.setLayout(self.mainLayout)
+        self.startBtn = QPushButton('开始下载')
+        self.startBtn.setObjectName('primaryButton')
+        self.startBtn.setMinimumHeight(PRIMARY_H)
+        self.startBtn.setFont(_font(T.PT_BUTTON, bold=True))
+        self.startBtn.setCursor(QtCore.Qt.PointingHandCursor)
+        self.startBtn.clicked.connect(self.on_start)
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(ROW_GAP)
+        row1.addWidget(self._label('链接'))
+        row1.addWidget(self.urlEdit, 1)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(ROW_GAP)
+        row2.addWidget(self._label('保存位置'))
+        row2.addWidget(self.dirEdit, 1)
+        row2.addWidget(self.browseBtn)
+
+        row3 = QHBoxLayout()
+        row3.addStretch(1)
+        row3.addWidget(self.startBtn)
+
+        lay = QVBoxLayout()
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(GAP)
+        lay.addLayout(row1)
+        lay.addLayout(row2)
+        lay.addLayout(row3)
+        self.setLayout(lay)
+
+    def _label(self, text):
+        lb = QLabel(text)
+        lb.setFixedWidth(LABEL_W)
+        lb.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        lb.setFont(_font(T.PT_BASE))
+        return lb
 
     @pyqtSlot()
-    def on_pushButton1_clicked(self):
-        self.s=Spider.spider(keyword=str(self.lineEdit1.text()),path=self.lineEdit2.text() + '/',page=self.spinBox.value(),func=1,callback=self.update_textBrowser,widget=MyCustomWidget2(MyWidget))
-        # self.widget.textBrowser.setText('开始下载......\n'
-        #                                 '下载内容过多时可能会造成未响应，请等待即可')
-        # text=spider.DownloadSearchVideo(keyword=str(self.lineEdit1.text()), path=self.lineEdit2.text() + '/',page=self.spinBox.value())
-        self.s.start()
-        self.s.finished.connect(self.updatebutton)
-        self.pushButton1.setEnabled(False)
-        self.lineEdit1.setText('')
-        self.lineEdit2.setText('')
-        self.spinBox.setValue(1)
+    def on_start(self):
+        url = self.urlEdit.text().strip()
+        if not url:
+            QMessageBox.warning(self, '请输入链接', '请先粘贴壁纸链接，或输入 wid。')
+            self.urlEdit.setFocus()
+            return
+        path = self._require_dir(self.dirEdit)
+        if path is None:
+            return
 
-    def update_textBrowser(self, text):
-            self.widget.textBrowser.append(str(text+'\n'))
-            # self.pushButton.setEnabled(True)
+        self.host.log('开始下载：{}'.format(url))
+        self.worker = Spider.spider(url=url, path=path, func=0)
+        self.worker.finished.connect(self.on_finished)
+        self.worker.start()
+        self.startBtn.setEnabled(False)
+        self.urlEdit.setText('')
 
-    def openFolderDialog(self, lineEdit):
-        # 打开文件夹对话框
-        self.folderDialog = QFileDialog()
-        self.folderPath = self.folderDialog.getExistingDirectory(self, '选择文件夹')
-        # 更新第三个输入框的文本
-        lineEdit.setText(self.folderPath)
-    def updatebutton(self,t):
-        self.pushButton1.setEnabled(True)
+    def on_finished(self, result):
+        self.host.log(str(result))
+        self.startBtn.setEnabled(True)
 
 
+class SearchPanel(QWidget, _PathRowMixin):
+    """模式二：按关键词批量搜索下载。"""
 
-class MyWidget(QWidget):
+    def __init__(self, host):
+        super().__init__()
+        self.host = host
+
+        self.keywordEdit = QLineEdit()
+        self.keywordEdit.setPlaceholderText('输入壁纸关键词，例如：原神')
+        self.keywordEdit.setMinimumHeight(INPUT_H)
+        self.keywordEdit.setFont(_font(T.PT_INPUT))
+
+        self.pageSpin = QSpinBox()
+        self.pageSpin.setMinimum(1)
+        self.pageSpin.setMaximum(50)
+        self.pageSpin.setValue(1)
+        self.pageSpin.setMinimumHeight(INPUT_H)
+        self.pageSpin.setFixedWidth(140)
+        self.pageSpin.setFont(_font(T.PT_INPUT))
+
+        self.dirEdit = QLineEdit()
+        self.dirEdit.setPlaceholderText('点击右侧“浏览”选择文件夹')
+        self.dirEdit.setReadOnly(True)
+        self.dirEdit.setMinimumHeight(INPUT_H)
+        self.dirEdit.setFont(_font(T.PT_INPUT))
+
+        self.browseBtn = QPushButton('浏览')
+        self.browseBtn.setMinimumHeight(INPUT_H)
+        self.browseBtn.setFont(_font(T.PT_BUTTON))
+        self.browseBtn.setCursor(QtCore.Qt.PointingHandCursor)
+        self.browseBtn.clicked.connect(lambda: self.openFolderDialog(self.dirEdit))
+
+        self.startBtn = QPushButton('开始下载')
+        self.startBtn.setObjectName('primaryButton')
+        self.startBtn.setMinimumHeight(PRIMARY_H)
+        self.startBtn.setFont(_font(T.PT_BUTTON, bold=True))
+        self.startBtn.setCursor(QtCore.Qt.PointingHandCursor)
+        self.startBtn.clicked.connect(self.on_start)
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(ROW_GAP)
+        row1.addWidget(self._label('关键词'))
+        row1.addWidget(self.keywordEdit, 1)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(ROW_GAP)
+        row2.addWidget(self._label('页数'))
+        row2.addWidget(self.pageSpin)
+        row2.addStretch(1)
+
+        row3 = QHBoxLayout()
+        row3.setSpacing(ROW_GAP)
+        row3.addWidget(self._label('保存位置'))
+        row3.addWidget(self.dirEdit, 1)
+        row3.addWidget(self.browseBtn)
+
+        row4 = QHBoxLayout()
+        row4.addStretch(1)
+        row4.addWidget(self.startBtn)
+
+        lay = QVBoxLayout()
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(GAP)
+        lay.addLayout(row1)
+        lay.addLayout(row2)
+        lay.addLayout(row3)
+        lay.addLayout(row4)
+        self.setLayout(lay)
+
+    def _label(self, text):
+        lb = QLabel(text)
+        lb.setFixedWidth(LABEL_W)
+        lb.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        lb.setFont(_font(T.PT_BASE))
+        return lb
+
+    @pyqtSlot()
+    def on_start(self):
+        keyword = self.keywordEdit.text().strip()
+        if not keyword:
+            QMessageBox.warning(self, '请输入关键词', '请先输入要搜索的关键词。')
+            self.keywordEdit.setFocus()
+            return
+        path = self._require_dir(self.dirEdit)
+        if path is None:
+            return
+
+        self.host.log('开始搜索：{}（第 {} 页）'.format(keyword, self.pageSpin.value()))
+        self.worker = Spider.spider(keyword=keyword, path=path,
+                                    page=self.pageSpin.value(), func=1)
+        self.worker.progress.connect(self.on_progress)
+        self.worker.finished.connect(self.on_finished)
+        self.worker.start()
+        self.startBtn.setEnabled(False)
+        self.keywordEdit.setText('')
+        self.pageSpin.setValue(1)
+
+    def on_progress(self, text):
+        self.host.log(str(text))
+
+    def on_finished(self, result):
+        self.host.log(str(result))
+        self.startBtn.setEnabled(True)
+
+
+class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
-        #捐款弹窗
-        # 创建下拉框和自定义组件
-        self.comboBox = QComboBox()
-        self.customWidget1 = MyCustomWidget1(widget=self)
-        self.customWidget2 = MyCustomWidget2(widget=self)
-        self.textBrowser = QtWidgets.QTextBrowser()
-        self.textBrowser.setGeometry(QtCore.QRect(0, 0, 331, 91))
-        self.textBrowser.setObjectName("textBrowser")
+        self.theme_name = 'dark' if T.detect_system_dark() else 'light'
+
         self.setWindowTitle('元气Downloader')
         self.setWindowIcon(QIcon('assets/Logo.png'))
+        self.setMinimumSize(WIN_W, WIN_H)
+        self.resize(WIN_W, WIN_H)
 
-        # 设置下拉框选项和默认文本
-        self.comboBox.addItems(['输入链接', '输入搜索关键词'])
-        _translate = QtCore.QCoreApplication.translate
-        self.textBrowser.setHtml(_translate("MainWindow",
-                                            "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n"
-                                            "<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\n"
-                                            "p, li { white-space: pre-wrap; }\n"
-                                            "hr { height: 1px; border-width: 0; }\n"
-                                            "li.unchecked::marker { content: \"\\2610\"; }\n"
-                                            "li.checked::marker { content: \"\\2612\"; }\n"
-                                            "</style></head><body style=\" font-family:\'Microsoft YaHei UI\'; font-size:9pt; font-weight:400; font-style:normal;\">\n"
-                                            "<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\"><span style=\" font-size:18pt;\">批量下载元气桌面壁纸</span></p>\n"
-                                            "<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">目前提供两种模式：</p>\n"
-                                            "<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">1.输入壁纸地址</p>\n"
-                                            "<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">2.输入关键字进行搜索</p></body></html>"))
+        # ---- 顶部 ----
+        self.titleLabel = QLabel('元气Downloader')
+        self.titleLabel.setObjectName('titleLabel')
+        self.titleLabel.setFont(_font(T.PT_TITLE, bold=True))
 
-        # 垂直布局
-        layout = QVBoxLayout()
-        layout.addWidget(self.textBrowser)
-        layout.addWidget(self.comboBox)
+        self.subLabel = QLabel('元气桌面动态壁纸下载工具')
+        self.subLabel.setObjectName('subLabel')
+        self.subLabel.setFont(_font(T.PT_SUB))
 
-        # 创建占位符Widget，并设置为垂直布局
-        self.placeholderWidget = QWidget()
-        placeholderLayout = QVBoxLayout()
-        self.placeholderWidget.setLayout(placeholderLayout)
-        layout.addWidget(self.placeholderWidget)
+        self.themeBtn = QPushButton('')
+        self.themeBtn.setObjectName('themeButton')
+        self.themeBtn.setMinimumHeight(40)
+        self.themeBtn.setFont(_font(T.PT_SUB))
+        self.themeBtn.setCursor(QtCore.Qt.PointingHandCursor)
+        self.themeBtn.clicked.connect(self.toggle_theme)
 
-        self.setLayout(layout)
+        titleBox = QVBoxLayout()
+        titleBox.setSpacing(2)
+        titleBox.addWidget(self.titleLabel)
+        titleBox.addWidget(self.subLabel)
 
-        # 连接下拉框的currentIndexChanged信号到槽函数
-        self.comboBox.currentIndexChanged.connect(self.updateUI)
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        header.addLayout(titleBox)
+        header.addStretch(1)
+        header.addWidget(self.themeBtn, 0, QtCore.Qt.AlignTop)
 
-        # 默认显示第一个自定义组件
-        self.currentWidget = None  # 当前显示的自定义组件
-        self.updateUI(0)
+        # ---- 模式选择 ----
+        self.modeCombo = QComboBox()
+        self.modeCombo.addItems(['输入链接', '输入搜索关键词'])
+        self.modeCombo.setMinimumHeight(INPUT_H)
+        self.modeCombo.setFont(_font(T.PT_INPUT))
+        self.modeCombo.currentIndexChanged.connect(self.switch_mode)
 
-    def updateUI(self, index):
-        # 隐藏当前显示的自定义组件，如果不为空
-        if self.currentWidget:
-            self.currentWidget.hide()
+        # ---- 表单卡片 ----
+        self.linkPanel = LinkPanel(self)
+        self.searchPanel = SearchPanel(self)
 
-        # 根据选项索引，获取新的自定义组件
-        if index == 0:
-            self.currentWidget = self.customWidget1
-        elif index == 1:
-            self.currentWidget = self.customWidget2
+        self.formCard = QFrame()
+        self.formCard.setObjectName('card')
+        formLay = QVBoxLayout()
+        formLay.setContentsMargins(CARD_PAD, CARD_PAD, CARD_PAD, CARD_PAD)
+        formLay.setSpacing(GAP)
+        formLay.addWidget(self.modeCombo)
+        formLay.addWidget(self.linkPanel)
+        formLay.addWidget(self.searchPanel)
+        self.formCard.setLayout(formLay)
 
-        # 显示新的自定义组件
-        self.currentWidget.show()
-        layout = self.placeholderWidget.layout()
-        layout.addWidget(self.currentWidget)
+        # ---- 日志区 ----
+        self.logLabel = QLabel('运行日志')
+        self.logLabel.setFont(_font(T.PT_BASE, bold=True))
+
+        self.logView = QPlainTextEdit()
+        self.logView.setObjectName('logView')
+        self.logView.setReadOnly(True)
+        self.logView.setFont(_font(T.PT_LOG))
+        self.logView.setMinimumHeight(180)
+        self.logView.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+        # ---- 总布局 ----
+        root = QVBoxLayout()
+        root.setContentsMargins(MARGIN, MARGIN, MARGIN, MARGIN)
+        root.setSpacing(GAP)
+        root.addLayout(header)
+        root.addWidget(self.formCard)
+        root.addWidget(self.logLabel)
+        root.addWidget(self.logView, 1)
+        self.setLayout(root)
+
+        self.searchPanel.hide()
+        self.apply_theme()
+
+    # ---- 日志 ----
+    def log(self, text):
+        self.logView.appendPlainText(str(text))
+
+    # ---- 模式切换 ----
+    def switch_mode(self, index):
+        self.linkPanel.setVisible(index == 0)
+        self.searchPanel.setVisible(index == 1)
+
+    # ---- 主题 ----
+    def apply_theme(self):
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(T.build_qss(self.theme_name))
+        self.themeBtn.setText('浅色模式' if self.theme_name == 'dark' else '深色模式')
+
+    def toggle_theme(self):
+        self.theme_name = 'light' if self.theme_name == 'dark' else 'dark'
+        self.apply_theme()
 
 
-
-if __name__ == "__main__":
+if __name__ == '__main__':
     app = QtWidgets.QApplication(sys.argv)
-    with open('assets/light_orange.qss', 'r') as file:
-        app.setStyleSheet(file.read())
-    window = MyWidget()
-    window.show()
-    app.exec()
+    win = MainWindow()
+    win.show()
+    sys.exit(app.exec())
