@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>元气壁纸下载器</title>
+<style>
+  :root{--bg:#14161a;--card:#1c2026;--panel:#22272e;--text:#e8eaed;--muted:#98a2ae;
+        --accent:#ff7a3d;--border:#333a44}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font:14px/1.6 "Microsoft YaHei UI",system-ui,sans-serif;padding:32px}
+  header{display:flex;justify-content:space-between;align-items:flex-start;
+         gap:16px;margin-bottom:20px;flex-wrap:wrap}
+  h1{color:var(--accent);margin:0 0 4px;font-size:26px}
+  .sub{color:var(--muted);font-size:13px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;
+        padding:18px;margin-bottom:14px}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  input,select{background:var(--panel);color:var(--text);border:2px solid var(--border);
+       border-radius:8px;padding:9px 12px;font:inherit}
+  input:focus,select:focus{outline:none;border-color:var(--accent)}
+  #src{flex:1;min-width:280px}
+  button{background:var(--accent);color:#14161a;border:0;border-radius:8px;
+       padding:9px 16px;font-weight:600;cursor:pointer;font-family:inherit}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.ghost{background:transparent;color:var(--accent);border:2px solid var(--accent)}
+  #log{white-space:pre-wrap;color:var(--muted);font-size:12px;max-height:260px;
+       overflow:auto;background:#17191f;border:1px solid var(--border);
+       border-radius:8px;padding:10px;min-height:60px}
+  .hint{color:var(--muted);font-size:12px;margin-top:8px;min-height:18px}
+  .ok{color:#7ddc9a}
+  .bad{color:#ff7a7a}
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>元气壁纸下载器</h1>
+    <div class="sub">纯前端工具，浏览器内解密</div>
+  </div>
+  <button class="ghost" onclick="saveSelf()">保存网页副本</button>
+</header>
+
+<div class="card">
+  <div class="row">
+    <input id="src" oninput="parseHint()"
+           placeholder="粘贴壁纸链接或 wid，例如 https://wp.cheetahfun.com/personal/wallpaper?dwid=000000 或 000000">
+    <select id="tier">
+      <option value="4k">4K</option>
+      <option value="2k">2K</option>
+      <option value="1080">1080P</option>
+    </select>
+    <button id="goBtn" onclick="run()">下载并解密</button>
+  </div>
+  <div class="hint" id="hint"></div>
+</div>
+
+<div class="card"><div id="log"></div></div>
+
+<script>
+const API = 'https://pcwallpaper.zhhainiao.com/wallpaper/live/detail';
+const KEY = 'djk8&$df`223jsjh';
+
+const log = (s, cls) => {
+  const el = document.getElementById('log');
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = s;
+  el.appendChild(line);
+  el.scrollTop = 1e9;
+};
+
+// 链接 dwid 等同于接口 wid
+function parseWid(input) {
+  const s = (input || '').trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) return Number(s);
+
+  try {
+    const u = new URL(s);
+    for (const key of ['dwid', 'wid']) {
+      const v = u.searchParams.get(key);
+      if (v && /^\d+$/.test(v)) return Number(v);
+    }
+  } catch (e) {}
+
+  const m = s.match(/(?:dwid|wid)=(\d+)/i) || s.match(/\/(\d{4,})(?:[/?#]|$)/);
+  return m ? Number(m[1]) : null;
+}
+
+function parseHint() {
+  const v = document.getElementById('src').value;
+  const h = document.getElementById('hint');
+  if (!v.trim()) { h.textContent = ''; h.className = 'hint'; return; }
+  const wid = parseWid(v);
+  if (wid) { h.textContent = '已识别 wid = ' + wid; h.className = 'hint ok'; }
+  else { h.textContent = '未识别到 wid，请检查链接'; h.className = 'hint bad'; }
+}
+
+async function callApi(payload) {
+  const body = JSON.stringify(payload);
+  const full = {
+    'Content-Type': 'application/json',
+    'x-cf-platform': 'webview',
+    'x-cf-device-id': 'web'
+  };
+
+  let r;
+  try {
+    r = await fetch(API, {method:'POST', mode:'cors', credentials:'omit', headers:full, body});
+  } catch (e) {
+    log('首次请求被拒（' + e.message + '），改用简单请求重试');
+    r = await fetch(API, {method:'POST', mode:'cors', credentials:'omit',
+                          headers:{'Content-Type':'text/plain;charset=UTF-8'}, body});
+  }
+  if (!r.ok) throw new Error('接口 HTTP ' + r.status);
+  const j = await r.json();
+  log('接口请求成功', 'ok');
+  return j;
+}
+
+function isEncrypted(u8) {
+  return u8[0] === 0x64 && u8[1] === 0x6a && u8[2] === 0x6b &&
+         String.fromCharCode(u8[4], u8[5], u8[6], u8[7]) !== 'ftyp';
+}
+
+function xorInPlace(u8) {
+  const k = new TextEncoder().encode(KEY);
+  const n = k.length;
+  for (let i = 0; i < u8.length; i++) u8[i] ^= k[i % n];
+  return u8;
+}
+
+function saveFile(name, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  return name;
+}
+
+async function run() {
+  const raw = document.getElementById('src').value;
+  const tier = document.getElementById('tier').value;
+  const wid = parseWid(raw);
+  if (!wid) return log('请填入壁纸链接或 wid', 'bad');
+
+  const btn = document.getElementById('goBtn');
+  btn.disabled = true;
+
+  try {
+    log('拉取详情 wid=' + wid + ' ...');
+    const j = await callApi({wid: wid, common: {player_version: 0}});
+    const d = j.data || {};
+
+    const map = {'4k': d.video_4k, '2k': d.video_2k, '1080': d.video_1920 || d.video};
+    const url = map[tier];
+    if (!url) throw new Error(tier + ' 档位无直链');
+    log((d.wname || '(无名)') + ' · ' + (d.resolution || '?') + ' · 档位 ' + tier);
+
+    log('下载中 ' + url.split('/').pop());
+    const r = await fetch(url, {mode: 'cors'});
+    if (!r.ok) throw new Error('CDN HTTP ' + r.status);
+    const u8 = new Uint8Array(await r.arrayBuffer());
+    log('已下载 ' + (u8.length / 1048576).toFixed(2) + ' MB');
+
+    if (isEncrypted(u8)) {
+      const t0 = performance.now();
+      xorInPlace(u8);
+      log('解密完成 ' + (performance.now() - t0).toFixed(0) + ' ms');
+      if (String.fromCharCode(u8[4], u8[5], u8[6], u8[7]) !== 'ftyp') {
+        log('警告：解密后仍无 ftyp，密钥可能不匹配', 'bad');
+      } else {
+        log('校验通过：ftyp 就位', 'ok');
+      }
+    } else {
+      log('未加密，直接保存');
+    }
+
+    const name = (d.wname || ('wallpaper_' + wid)).replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
+    saveFile(name, new Blob([u8], {type: 'video/mp4'}));
+    log('已触发浏览器下载：' + name, 'ok');
+  } catch (e) {
+    log('✗ ' + e.message, 'bad');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveSelf() {
+  let html;
+  try {
+    const r = await fetch(location.href, {cache: 'no-store'});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    html = await r.text();
+    if (!html.includes('元气壁纸下载器')) throw new Error('取到的不是本页源码');
+    log('已读取原始源码 ' + html.length + ' 字节');
+  } catch (e) {
+    log('源码读取失败（' + e.message + '），改用当前 DOM 序列化');
+    const clone = document.documentElement.cloneNode(true);
+    const lg = clone.querySelector('#log');
+    if (lg) lg.innerHTML = '';
+    const src = clone.querySelector('#src');
+    if (src) src.removeAttribute('value');
+    html = '<!DOCTYPE html>\n' + clone.outerHTML;
+  }
+  saveFile('yq-downloader.html', new Blob([html], {type: 'text/html;charset=utf-8'}));
+  log('网页副本已保存：yq-downloader.html', 'ok');
+}
+</script>
+</body>
+</html>
