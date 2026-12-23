@@ -14,7 +14,7 @@ try:
 except ImportError:  # 解密模块缺失时降级为仅下载
     decrypt_yq = None
 
-# ---- 新站接口（已抓包验证）----
+# ---- 新站接口 ----
 DETAIL_API = "https://pcwallpaper.zhhainiao.com/wallpaper/live/detail"
 LIST_API = "https://pcwallpaper.zhhainiao.com/wallpaper/static/list"
 
@@ -91,6 +91,36 @@ class spider(QThread):
             raise RuntimeError("接口未返回 data 字段，可能 wid 无效")
         return d
 
+    @staticmethod
+    def _pick_media(d):
+        """从详情字典里挑出可下载的直链，返回 (url, ext, is_preview)。
+
+        scene 类型（wtype=1 / format=scene）的 video 字段是 .cwp 场景包，
+        不是 mp4。这类壁纸照常下载，只是保留 .cwp 扩展名。
+        """
+        fmt = (d.get("format") or "").lower()
+        wtype = d.get("wtype")
+        is_scene = fmt == "scene" or wtype == 1
+
+        if is_scene:
+            raw = d.get("video_2k") or d.get("video_4k") or d.get("video") or ""
+            if raw:
+                ext = ".cwp" if raw.lower().split("?")[0].endswith(".cwp") else ".zip"
+                return raw, ext, False
+            return "", "", False
+
+        url = (
+            d.get("video_4k")
+            or d.get("video_2k")
+            or d.get("video_1920")
+            or d.get("video")
+        )
+        if not url:
+            return "", "", False
+        low = url.lower().split("?")[0]
+        ext = ".cwp" if low.endswith(".cwp") else (".zip" if low.endswith(".zip") else ".mp4")
+        return url, ext, False
+
     def GetVideo(self, url):
         """返回 (视频直链, 标题)。url 可以是链接也可以是纯 wid"""
         wid = self._extract_wid(url)
@@ -98,13 +128,7 @@ class spider(QThread):
             raise ValueError("无法从输入中解析出 wid: {}".format(url))
 
         d = self.GetDetail(wid)
-        # 按清晰度优先级挑选：4K > 2K > 1080p > 默认
-        video_url = (
-            d.get("video_4k")
-            or d.get("video_2k")
-            or d.get("video_1920")
-            or d.get("video")
-        )
+        video_url, ext, is_preview = self._pick_media(d)
         if not video_url:
             raise RuntimeError("该壁纸没有可下载的视频: {}".format(d.get("wname") or wid))
 
@@ -170,8 +194,9 @@ class spider(QThread):
     def DownloadLinkVideo(self, url, path):
         """下载单个壁纸，返回完成提示"""
         video_url, name = self.GetVideo(url)
-        self._download_stream(video_url, path, name)
-        return "{}.mp4 Done!".format(name)
+        ext = ".cwp" if video_url.lower().split("?")[0].endswith(".cwp") else ".mp4"
+        self._download_stream(video_url, path, name, ext)
+        return "{}{} Done!".format(name, ext)
 
     # ---------- 搜索批量下载 ----------
     def GetSearchVideo(self, keyword, page=1):
@@ -201,22 +226,9 @@ class spider(QThread):
             except Exception as e:
                 print("跳过 {}: {}".format(wid, e))
                 continue
-            video_url = (
-                d.get("video_4k")
-                or d.get("video_2k")
-                or d.get("video_1920")
-                or d.get("video")
-            )
+            video_url, ext, is_preview = self._pick_media(d)
             if not video_url:
                 continue
-            # scene 类型（wtype=1 / format=scene）是 .zip 场景包，不是 mp4。
-            # 之前一律按 .mp4 存，文件头是 PK，播放器打不开。
-            # 这里按真实扩展名保存，zip 就存成 .zip。
-            ext = ".mp4"
-            fmt = (d.get("format") or "").lower()
-            low = video_url.lower().split("?")[0]
-            if fmt == "scene" or low.endswith(".zip"):
-                ext = ".zip"
             yield video_url, self._safe_name(d.get("wname"), "wallpaper_{}".format(wid)), ext
 
     def DownloadSearchVideo(self, keyword, path, callback=None, page=1):

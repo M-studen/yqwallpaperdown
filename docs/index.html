@@ -100,21 +100,11 @@ function parseHint() {
 }
 
 async function callApi(payload) {
-  const body = JSON.stringify(payload);
-  const full = {
-    'Content-Type': 'application/json',
-    'x-cf-platform': 'webview',
-    'x-cf-device-id': 'web'
-  };
-
-  let r;
-  try {
-    r = await fetch(API, {method:'POST', mode:'cors', credentials:'omit', headers:full, body});
-  } catch (e) {
-    log('首次请求被拒（' + e.message + '），改用简单请求重试');
-    r = await fetch(API, {method:'POST', mode:'cors', credentials:'omit',
-                          headers:{'Content-Type':'text/plain;charset=UTF-8'}, body});
-  }
+  const r = await fetch(API, {
+    method: 'POST',
+    headers: {'Content-Type': 'text/plain;charset=UTF-8'},
+    body: JSON.stringify(payload)
+  });
   if (!r.ok) throw new Error('接口 HTTP ' + r.status);
   const j = await r.json();
   log('接口请求成功', 'ok');
@@ -158,10 +148,20 @@ async function run() {
     const j = await callApi({wid: wid, common: {player_version: 0}});
     const d = j.data || {};
 
-    const map = {'4k': d.video_4k, '2k': d.video_2k, '1080': d.video_1920 || d.video};
-    const url = map[tier];
-    if (!url) throw new Error(tier + ' 档位无直链');
-    log((d.wname || '(无名)') + ' · ' + (d.resolution || '?') + ' · 档位 ' + tier);
+    // scene 类型（wtype=1 / format=scene）的 video 字段是 .cwp 场景包，不解密原样保存
+    const isScene = (d.format || '').toLowerCase() === 'scene' || d.wtype === 1;
+    let url, ext = '.mp4';
+    if (isScene) {
+      url = d.video_2k || d.video_4k || d.video;
+      if (!url) throw new Error('场景壁纸没有可下载的直链');
+      ext = '.cwp';
+      log((d.wname || '(无名)') + ' · ' + (d.resolution || '?') + ' · 场景壁纸（CWP 场景包）');
+    } else {
+      const map = {'4k': d.video_4k, '2k': d.video_2k, '1080': d.video_1920 || d.video};
+      url = map[tier];
+      if (!url) throw new Error(tier + ' 档位无直链');
+      log((d.wname || '(无名)') + ' · ' + (d.resolution || '?') + ' · 档位 ' + tier);
+    }
 
     log('下载中 ' + url.split('/').pop());
     const r = await fetch(url, {mode: 'cors'});
@@ -169,7 +169,13 @@ async function run() {
     const u8 = new Uint8Array(await r.arrayBuffer());
     log('已下载 ' + (u8.length / 1048576).toFixed(2) + ' MB');
 
-    if (isEncrypted(u8)) {
+    const isCwp = u8[0] === 0x43 && u8[1] === 0x57 && u8[2] === 0x50;
+    if (isCwp) {
+      ext = '.cwp';
+      log('识别为 CWP 场景包，保留 .cwp 扩展名', 'ok');
+    }
+
+    if (!isCwp && isEncrypted(u8)) {
       const t0 = performance.now();
       xorInPlace(u8);
       log('解密完成 ' + (performance.now() - t0).toFixed(0) + ' ms');
@@ -178,12 +184,13 @@ async function run() {
       } else {
         log('校验通过：ftyp 就位', 'ok');
       }
-    } else {
+    } else if (!isCwp) {
       log('未加密，直接保存');
     }
 
-    const name = (d.wname || ('wallpaper_' + wid)).replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
-    saveFile(name, new Blob([u8], {type: 'video/mp4'}));
+    const name = (d.wname || ('wallpaper_' + wid)).replace(/[\\/:*?"<>|]/g, '_') + ext;
+    const mime = ext === '.cwp' ? 'application/octet-stream' : 'video/mp4';
+    saveFile(name, new Blob([u8], {type: mime}));
     log('已触发浏览器下载：' + name, 'ok');
   } catch (e) {
     log('✗ ' + e.message, 'bad');
